@@ -6,8 +6,6 @@
 #include <linux/ktime.h>
 #include <linux/timekeeping.h>
 
-#define PROC_NAME "tsulab"
-
 static struct proc_dir_entry *proc_file;
 
 static ssize_t procfile_read(struct file *file, char __user *buffer, size_t buffer_length, loff_t *offset)
@@ -47,20 +45,20 @@ static int __init tsulab_init(void)
 {
     pr_info("Welcome to the Tomsk State University\n");
 
-    proc_file = proc_create(PROC_NAME, 0644, NULL, &proc_file_ops);
+    proc_file = proc_create("tsulab" , 0644, NULL, &proc_file_ops);
     if (!proc_file) {
-        pr_err("Failed to create /proc/%s\n", PROC_NAME);
+        pr_err("Failed to create /proc/tsulab\n");
         return -ENOMEM;
     }
 
-    pr_info("/proc/%s created\n", PROC_NAME);
+    pr_info("/proc/tsulab created\n");
     return 0;
 }
 
 static void __exit tsulab_exit(void)
 {
     proc_remove(proc_file);
-    pr_info("/proc/%s removed\n", PROC_NAME);
+    pr_info("/proc/tsulab removed\n");
     pr_info("Tomsk State University forever!\n");
 }
 
