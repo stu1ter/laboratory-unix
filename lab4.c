@@ -11,8 +11,6 @@
 #include <linux/spinlock.h>
 #include <linux/delay.h>
 
-#define MODULE_NAME "tsulab_workqueue"
-#define QUEUE_NAME "tsulab_queue"
 #define MAX_ACTIVE 2
 #define INITIAL_WORKS 3
 #define MAX_STAGES 5
@@ -22,7 +20,7 @@ struct lab_work {
     struct work_struct work;
     unsigned int id;
     unsigned int stages;
-    unsigned int completed;
+    atomic_t completed;
     atomic_t cancelled;
     struct list_head node;
 };
@@ -39,20 +37,20 @@ static void lab_work_handler(struct work_struct *work)
     struct lab_work *item = container_of(work, struct lab_work, work);
     unsigned int stage;
 
-    pr_info("%s: work %u started (stages=%u)\n", MODULE_NAME, item->id, item->stages);
+    pr_info("tsulab_workqueue: work %u started (stages=%u)\n", item->id, item->stages);
 
     for (stage = 0; stage < item->stages; ++stage) {
         if (atomic_read(&item->cancelled)) {
-            pr_info("%s: work %u cancelled at stage %u/%u\n", MODULE_NAME, item->id, stage, item->stages);
+            pr_info("tsulab_workqueue: work %u cancelled at stage %u/%u\n", item->id, stage, item->stages);
             goto out;
         }
 
-        pr_info("%s: work %u: stage %u/%u\n", MODULE_NAME, item->id, stage + 1, item->stages);
+        pr_info("tsulab_workqueue: work %u: stage %u/%u\n", item->id, stage + 1, item->stages);
         msleep_interruptible(1000);
-        item->completed = stage + 1;
+        atomic_set(&item->completed, stage + 1);
     }
 
-    pr_info("%s: work %u finished\n", MODULE_NAME, item->id);
+    pr_info("tsulab_workqueue: work %u finished\n", item->id);
 
 out:
     atomic_dec(&live_works);
@@ -68,7 +66,7 @@ static struct lab_work *lab_work_alloc(unsigned int stages)
 
     item->id = atomic_inc_return(&next_id);
     item->stages = stages;
-    item->completed = 0;
+    atomic_set(&item->completed, 0);
     atomic_set(&item->cancelled, 0);
     INIT_WORK(&item->work, lab_work_handler);
     INIT_LIST_HEAD(&item->node);
@@ -79,11 +77,10 @@ static struct lab_work *lab_work_alloc(unsigned int stages)
 static int lab_work_queue(struct lab_work *item)
 {
     int ret = 0;
-
     mutex_lock(&work_list_lock);
 
     if (atomic_read(&live_works) >= MAX_WORK_ITEMS) {
-        pr_warn("%s: too many live works, dropping work %u\n", MODULE_NAME, item->id);
+        pr_warn("tsulab_workqueue: too many live works, dropping work %u\n", item->id);
         ret = -EBUSY;
         goto unlock;
     }
@@ -91,7 +88,7 @@ static int lab_work_queue(struct lab_work *item)
     atomic_inc(&live_works);
     list_add_tail(&item->node, &work_list);
     if (!queue_work(lab_queue, &item->work)) {
-        pr_warn("%s: queue_work failed for work %u\n", MODULE_NAME, item->id);
+        pr_warn("tsulab_workqueue: queue_work failed for work %u\n", item->id);
         list_del(&item->node);
         atomic_dec(&live_works);
         ret = -EINVAL;
@@ -100,11 +97,6 @@ static int lab_work_queue(struct lab_work *item)
 unlock:
     mutex_unlock(&work_list_lock);
     return ret;
-}
-
-static void lab_work_free(struct lab_work *item)
-{
-    kfree(item);
 }
 
 static ssize_t tsulab_proc_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
@@ -126,7 +118,8 @@ static ssize_t tsulab_proc_read(struct file *file, char __user *buf, size_t coun
     list_for_each_entry(item, &work_list, node) {
         len += scnprintf(kbuf + len, PAGE_SIZE - len,
                          "  work %u: stages=%u completed=%u cancelled=%d\n",
-                         item->id, item->stages, item->completed,
+                         item->id, item->stages,
+                         atomic_read(&item->completed),
                          atomic_read(&item->cancelled));
     }
     mutex_unlock(&work_list_lock);
@@ -161,10 +154,10 @@ static ssize_t tsulab_proc_write(struct file *file, const char __user *buf,
 
         ret = lab_work_queue(item);
         if (ret) {
-            lab_work_free(item);
+            kfree(item);
             return ret;
         }
-        pr_info("%s: work %u queued via /proc (stages=%u)\n", MODULE_NAME, item->id, stages);
+        pr_info("tsulab_workqueue: work %u queued via /proc (stages=%u)\n", item->id, stages);
         return count;
     }
 
@@ -182,11 +175,11 @@ static int __init lab_workqueue_init(void)
     struct lab_work *item;
     int ret = 0;
 
-    pr_info("%s: loading\n", MODULE_NAME);
+    pr_info("tsulab_workqueue: loading\n");
 
-    lab_queue = alloc_workqueue(QUEUE_NAME, WQ_UNBOUND, MAX_ACTIVE);
+    lab_queue = alloc_workqueue("tsulab_queue", WQ_UNBOUND, MAX_ACTIVE);
     if (!lab_queue) {
-        pr_err("%s: alloc_workqueue failed\n", MODULE_NAME);
+        pr_err("tsulab_workqueue: alloc_workqueue failed\n");
         return -ENOMEM;
     }
 
@@ -201,20 +194,20 @@ static int __init lab_workqueue_init(void)
 
         ret = lab_work_queue(item);
         if (ret) {
-            lab_work_free(item);
+            kfree(item);
             goto fail_queue;
         }
 
-        pr_info("%s: queued work %u with %u stages\n", MODULE_NAME, item->id, stages);
+        pr_info("tsulab_workqueue: queued work %u with %u stages\n", item->id, stages);
     }
 
     proc_entry = proc_create("tsulab", 0644, NULL, &tsulab_proc_ops);
     if (!proc_entry) {
-        pr_warn("%s: cannot create /proc/tsulab (continuing)\n", MODULE_NAME);
+        pr_warn("tsulab_workqueue: cannot create /proc/tsulab (continuing)\n");
         proc_entry = NULL;
     }
 
-    pr_info("%s: loaded, works are running asynchronously\n", MODULE_NAME);
+    pr_info("tsulab_workqueue: loaded, works are running asynchronously\n");
     return 0;
 
 fail_queue:
@@ -227,7 +220,7 @@ static void __exit lab_workqueue_exit(void)
 {
     struct lab_work *item, *tmp;
 
-    pr_info("%s: unloading\n", MODULE_NAME);
+    pr_info("tsulab_workqueue: unloading\n");
 
     if (proc_entry) {
         proc_remove(proc_entry);
@@ -238,18 +231,18 @@ static void __exit lab_workqueue_exit(void)
     mutex_lock(&work_list_lock);
     list_for_each_entry_safe(item, tmp, &work_list, node) {
         list_del(&item->node);
-        pr_info("%s: work %u %s (completed=%u/%u)\n",
-                MODULE_NAME, item->id,
+        pr_info("tsulab_workqueue: work %u %s (completed=%u/%u)\n",
+                item->id,
                 atomic_read(&item->cancelled) ? "cancelled" : "finished",
-                item->completed, item->stages);
-        lab_work_free(item);
+                atomic_read(&item->completed), item->stages);
+        kfree(item);
     }
     mutex_unlock(&work_list_lock);
 
     destroy_workqueue(lab_queue);
     lab_queue = NULL;
 
-    pr_info("%s: unloaded, live works = %d\n", MODULE_NAME, atomic_read(&live_works));
+    pr_info("tsulab_workqueue: unloaded, live works = %d\n", atomic_read(&live_works));
 }
 
 module_init(lab_workqueue_init);
