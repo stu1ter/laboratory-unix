@@ -3,12 +3,9 @@
 #include <linux/workqueue.h>
 #include <linux/slab.h>
 #include <linux/random.h>
-#include <linux/proc_fs.h>
-#include <linux/uaccess.h>
 #include <linux/mutex.h>
 #include <linux/atomic.h>
 #include <linux/list.h>
-#include <linux/spinlock.h>
 #include <linux/delay.h>
 
 #define MAX_ACTIVE 2
@@ -30,27 +27,29 @@ static LIST_HEAD(work_list);
 static DEFINE_MUTEX(work_list_lock);
 static atomic_t next_id = ATOMIC_INIT(0);
 static atomic_t live_works = ATOMIC_INIT(0);
-static struct proc_dir_entry *proc_entry;
 
 static void lab_work_handler(struct work_struct *work)
 {
     struct lab_work *item = container_of(work, struct lab_work, work);
     unsigned int stage;
 
-    pr_info("tsulab_workqueue: work %u started (stages=%u)\n", item->id, item->stages);
+    pr_info("tsulab_workqueue: работа %u запущена (этапов=%u)\n",
+            item->id, item->stages);
 
     for (stage = 0; stage < item->stages; ++stage) {
         if (atomic_read(&item->cancelled)) {
-            pr_info("tsulab_workqueue: work %u cancelled at stage %u/%u\n", item->id, stage, item->stages);
+            pr_info("tsulab_workqueue: работа %u отменена на этапе %u/%u\n",
+                    item->id, stage, item->stages);
             goto out;
         }
 
-        pr_info("tsulab_workqueue: work %u: stage %u/%u\n", item->id, stage + 1, item->stages);
+        pr_info("tsulab_workqueue: работа %u: этап %u/%u\n",
+                item->id, stage + 1, item->stages);
         msleep_interruptible(1000);
         atomic_set(&item->completed, stage + 1);
     }
 
-    pr_info("tsulab_workqueue: work %u finished\n", item->id);
+    pr_info("tsulab_workqueue: работа %u завершена\n", item->id);
 
 out:
     atomic_dec(&live_works);
@@ -77,10 +76,12 @@ static struct lab_work *lab_work_alloc(unsigned int stages)
 static int lab_work_queue(struct lab_work *item)
 {
     int ret = 0;
+
     mutex_lock(&work_list_lock);
 
     if (atomic_read(&live_works) >= MAX_WORK_ITEMS) {
-        pr_warn("tsulab_workqueue: too many live works, dropping work %u\n", item->id);
+        pr_warn("tsulab_workqueue: слишком много активных работ, пропускаем работу %u\n",
+                item->id);
         ret = -EBUSY;
         goto unlock;
     }
@@ -88,7 +89,8 @@ static int lab_work_queue(struct lab_work *item)
     atomic_inc(&live_works);
     list_add_tail(&item->node, &work_list);
     if (!queue_work(lab_queue, &item->work)) {
-        pr_warn("tsulab_workqueue: queue_work failed for work %u\n", item->id);
+        pr_warn("tsulab_workqueue: не удалось поставить работу %u в очередь\n",
+                item->id);
         list_del(&item->node);
         atomic_dec(&live_works);
         ret = -EINVAL;
@@ -99,87 +101,17 @@ unlock:
     return ret;
 }
 
-static ssize_t tsulab_proc_read(struct file *file, char __user *buf, size_t count, loff_t *ppos)
-{
-    struct lab_work *item;
-    char *kbuf;
-    int len = 0;
-    int ret;
-
-    kbuf = kzalloc(PAGE_SIZE, GFP_KERNEL);
-    if (!kbuf)
-        return -ENOMEM;
-
-    len += scnprintf(kbuf + len, PAGE_SIZE - len,
-                     "tsulab: live works = %d\n",
-                     atomic_read(&live_works));
-
-    mutex_lock(&work_list_lock);
-    list_for_each_entry(item, &work_list, node) {
-        len += scnprintf(kbuf + len, PAGE_SIZE - len,
-                         "  work %u: stages=%u completed=%u cancelled=%d\n",
-                         item->id, item->stages,
-                         atomic_read(&item->completed),
-                         atomic_read(&item->cancelled));
-    }
-    mutex_unlock(&work_list_lock);
-
-    ret = simple_read_from_buffer(buf, count, ppos, kbuf, len);
-    kfree(kbuf);
-    return ret;
-}
-
-static ssize_t tsulab_proc_write(struct file *file, const char __user *buf,
-                                 size_t count, loff_t *ppos)
-{
-    char cmd[32];
-    unsigned int stages;
-    struct lab_work *item;
-    int ret;
-
-    if (count >= sizeof(cmd))
-        return -EINVAL;
-
-    if (copy_from_user(cmd, buf, count))
-        return -EFAULT;
-    cmd[count] = '\0';
-
-    if (sscanf(cmd, "start %u", &stages) == 1) {
-        if (stages == 0 || stages > MAX_STAGES)
-            return -EINVAL;
-
-        item = lab_work_alloc(stages);
-        if (!item)
-            return -ENOMEM;
-
-        ret = lab_work_queue(item);
-        if (ret) {
-            kfree(item);
-            return ret;
-        }
-        pr_info("tsulab_workqueue: work %u queued via /proc (stages=%u)\n", item->id, stages);
-        return count;
-    }
-
-    return -EINVAL;
-}
-
-static const struct proc_ops tsulab_proc_ops = {
-    .proc_read  = tsulab_proc_read,
-    .proc_write = tsulab_proc_write,
-};
-
 static int __init lab_workqueue_init(void)
 {
     int i;
     struct lab_work *item;
     int ret = 0;
 
-    pr_info("tsulab_workqueue: loading\n");
+    pr_info("tsulab_workqueue: загрузка модуля\n");
 
     lab_queue = alloc_workqueue("tsulab_queue", WQ_UNBOUND, MAX_ACTIVE);
     if (!lab_queue) {
-        pr_err("tsulab_workqueue: alloc_workqueue failed\n");
+        pr_err("tsulab_workqueue: не удалось создать очередь работ\n");
         return -ENOMEM;
     }
 
@@ -198,16 +130,11 @@ static int __init lab_workqueue_init(void)
             goto fail_queue;
         }
 
-        pr_info("tsulab_workqueue: queued work %u with %u stages\n", item->id, stages);
+        pr_info("tsulab_workqueue: работа %u поставлена в очередь (этапов=%u)\n",
+                item->id, stages);
     }
 
-    proc_entry = proc_create("tsulab", 0644, NULL, &tsulab_proc_ops);
-    if (!proc_entry) {
-        pr_warn("tsulab_workqueue: cannot create /proc/tsulab (continuing)\n");
-        proc_entry = NULL;
-    }
-
-    pr_info("tsulab_workqueue: loaded, works are running asynchronously\n");
+    pr_info("tsulab_workqueue: модуль загружен, работы выполняются асинхронно\n");
     return 0;
 
 fail_queue:
@@ -220,20 +147,15 @@ static void __exit lab_workqueue_exit(void)
 {
     struct lab_work *item, *tmp;
 
-    pr_info("tsulab_workqueue: unloading\n");
-
-    if (proc_entry) {
-        proc_remove(proc_entry);
-        proc_entry = NULL;
-    }
+    pr_info("tsulab_workqueue: выгрузка модуля\n");
 
     flush_workqueue(lab_queue);
     mutex_lock(&work_list_lock);
     list_for_each_entry_safe(item, tmp, &work_list, node) {
         list_del(&item->node);
-        pr_info("tsulab_workqueue: work %u %s (completed=%u/%u)\n",
+        pr_info("tsulab_workqueue: работа %u %s (пройдено=%u/%u)\n",
                 item->id,
-                atomic_read(&item->cancelled) ? "cancelled" : "finished",
+                atomic_read(&item->cancelled) ? "отменена" : "завершена",
                 atomic_read(&item->completed), item->stages);
         kfree(item);
     }
@@ -242,7 +164,8 @@ static void __exit lab_workqueue_exit(void)
     destroy_workqueue(lab_queue);
     lab_queue = NULL;
 
-    pr_info("tsulab_workqueue: unloaded, live works = %d\n", atomic_read(&live_works));
+    pr_info("tsulab_workqueue: модуль выгружен, активных работ = %d\n",
+            atomic_read(&live_works));
 }
 
 module_init(lab_workqueue_init);
