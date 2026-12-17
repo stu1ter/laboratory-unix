@@ -17,8 +17,16 @@ services:
 
   api:
     build: ./api
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+    networks: [appnet]
+    depends_on: [kafka]
+
+  worker:
+    build: ./worker
     deploy:
       replicas: 3
+    stop_grace_period: 15s
     environment:
       KAFKA_BOOTSTRAP_SERVERS: kafka:9092
       KAFKA_GROUP_ID: lab-group
