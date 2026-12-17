@@ -24,7 +24,6 @@ def submit(payload: dict):
 
 
 def consume_loop():
-    """Фоновый поток: каждый контейнер-реплика читает свою долю сообщений."""
     consumer = Consumer({
         "bootstrap.servers": KAFKA,
         "group.id": GROUP,
